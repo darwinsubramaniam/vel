@@ -23,7 +23,10 @@ impl Forwarder {
     pub async fn run(self, mut rx: mpsc::Receiver<Message>) -> VelResult<()> {
         while let Some(msg) = rx.recv().await {
             let is_udp = matches!(msg, Message::MouseMove { .. } | Message::Scroll { .. });
-            let is_tcp = matches!(msg, Message::KeyEvent { .. } | Message::MouseButton { .. });
+            let is_tcp = matches!(
+                msg,
+                Message::KeyEvent { .. } | Message::MouseButton { .. } | Message::ClipboardSync { .. }
+            );
 
             if is_udp {
                 let peer = *self.active_udp.lock().unwrap();

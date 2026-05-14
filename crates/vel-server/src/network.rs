@@ -151,6 +151,12 @@ async fn handle_session(
                     break;
                 }
             }
+            Ok(msg @ Message::ClipboardSync { .. }) => {
+                tracing::info!(%addr, "received clipboard from client");
+                if let Err(e) = crate::clipboard::write_from_message(&msg) {
+                    tracing::warn!("clipboard write failed: {e}");
+                }
+            }
             Ok(Message::Disconnect) | Err(VelError::Io(_)) => {
                 tracing::info!(%addr, "client disconnected");
                 break;

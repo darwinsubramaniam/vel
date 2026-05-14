@@ -2,6 +2,7 @@
 // Phase 1 (macOS): input capture via vel-platform-macos (CGEventTap).
 // Network: TCP for keyboard/clipboard/control, UDP for mouse movement.
 
+pub mod clipboard;
 pub mod forward;
 pub mod network;
 pub mod tls;

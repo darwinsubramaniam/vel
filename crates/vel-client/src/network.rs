@@ -98,6 +98,23 @@ impl Connection {
                             framing::send(&mut self.tls, &Message::Heartbeat).await?;
                         }
                         Ok(Message::Disconnect) | Err(VelError::Io(_)) => break,
+                        Ok(msg @ Message::ClipboardSync { .. }) => {
+                            if let Err(e) = crate::clipboard::write_from_message(&msg) {
+                                tracing::warn!("clipboard write failed: {e}");
+                            }
+                        }
+                        Ok(Message::FocusSwitch { .. }) => {
+                            // Server is switching focus back to us — send our clipboard
+                            match crate::clipboard::read_as_message() {
+                                Ok(Some(sync)) => {
+                                    if let Err(e) = framing::send(&mut self.tls, &sync).await {
+                                        tracing::warn!("clipboard send failed: {e}");
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(e) => tracing::warn!("clipboard read failed: {e}"),
+                            }
+                        }
                         Ok(msg) => self.inject_local(&msg),
                         Err(e) => return Err(e),
                     }
