@@ -52,8 +52,6 @@ impl Server {
         self.port
     }
 
-    /// Returns a sender that delivers captured input events to the forwarder.
-    /// Wire this to `EventCapture` output in `main.rs`.
     pub fn event_sender(&self) -> mpsc::Sender<Message> {
         self.event_tx.clone()
     }
@@ -61,9 +59,10 @@ impl Server {
     pub async fn run(self) -> VelResult<()> {
         let Server { listener, udp, acceptor, _mdns, port: _, event_tx: _, event_rx, .. } = self;
 
-        let active_peer: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+        let active_udp: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+        let active_tcp: Arc<Mutex<Option<mpsc::Sender<Message>>>> = Arc::new(Mutex::new(None));
 
-        let fwd = Forwarder::new(Arc::clone(&udp), Arc::clone(&active_peer));
+        let fwd = Forwarder::new(Arc::clone(&udp), Arc::clone(&active_udp), Arc::clone(&active_tcp));
         tokio::spawn(async move {
             if let Err(e) = fwd.run(event_rx).await {
                 tracing::warn!("forwarder stopped: {e}");
@@ -75,11 +74,11 @@ impl Server {
             tracing::info!(%addr, "incoming TCP connection");
 
             let acceptor = acceptor.clone();
-            let udp = Arc::clone(&udp);
-            let peer = Arc::clone(&active_peer);
+            let a_udp = Arc::clone(&active_udp);
+            let a_tcp = Arc::clone(&active_tcp);
 
             tokio::spawn(async move {
-                if let Err(e) = handle_session(stream, addr, acceptor, udp, peer).await {
+                if let Err(e) = handle_session(stream, addr, acceptor, a_udp, a_tcp).await {
                     tracing::warn!(%addr, "session error: {e}");
                 }
             });
@@ -91,8 +90,8 @@ async fn handle_session(
     stream: tokio::net::TcpStream,
     addr: SocketAddr,
     acceptor: TlsAcceptor,
-    _udp: Arc<UdpSocket>,
-    active_peer: Arc<Mutex<Option<SocketAddr>>>,
+    active_udp: Arc<Mutex<Option<SocketAddr>>>,
+    active_tcp: Arc<Mutex<Option<mpsc::Sender<Message>>>>,
 ) -> VelResult<()> {
     let mut tls = acceptor.accept(stream).await
         .map_err(|e| VelError::Platform(format!("TLS handshake failed: {e}")))?;
@@ -105,7 +104,6 @@ async fn handle_session(
 
     tracing::info!(%addr, %id, %name, "client connected");
 
-    // Respond with server's own Hello (udp_port 0 — server never receives mouse from clients)
     framing::send(&mut tls, &Message::Hello {
         screen_id: vel_core::ScreenId::new_v4(),
         name: hostname(),
@@ -113,32 +111,59 @@ async fn handle_session(
     })
     .await?;
 
-    // Register as active forwarding target if none is set yet
+    // Per-session write channel — keyboard/button events arrive here from the forwarder
+    let (write_tx, mut write_rx) = mpsc::channel::<Message>(64);
+
     if udp_port > 0 {
-        let client_udp = SocketAddr::new(addr.ip(), udp_port);
-        let mut peer = active_peer.lock().unwrap();
+        let mut peer = active_udp.lock().unwrap();
         if peer.is_none() {
-            *peer = Some(client_udp);
-            tracing::info!(%client_udp, "registered as active peer for mouse forwarding");
+            *peer = Some(SocketAddr::new(addr.ip(), udp_port));
+            tracing::info!("registered UDP peer: {}:{}", addr.ip(), udp_port);
+        }
+    }
+    {
+        let mut tcp = active_tcp.lock().unwrap();
+        if tcp.is_none() {
+            *tcp = Some(write_tx.clone());
+            tracing::info!(%addr, "registered TCP active session");
         }
     }
 
     let _session = Session { id, name, addr };
 
+    // Split TLS so reader and writer operate independently
+    let (mut rd, mut wr) = tokio::io::split(tls);
+
+    // Writer task: drains the write channel and sends to client
+    tokio::spawn(async move {
+        while let Some(msg) = write_rx.recv().await {
+            if framing::send(&mut wr, &msg).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Reader loop: heartbeat replies are queued through write_tx
     loop {
-        match framing::recv(&mut tls).await {
+        match framing::recv(&mut rd).await {
             Ok(Message::Heartbeat) => {
-                framing::send(&mut tls, &Message::Heartbeat).await?;
+                if write_tx.send(Message::Heartbeat).await.is_err() {
+                    break;
+                }
             }
             Ok(Message::Disconnect) | Err(VelError::Io(_)) => {
                 tracing::info!(%addr, "client disconnected");
                 break;
             }
-            Ok(msg) => {
-                tracing::debug!(?msg, "received from client");
-            }
+            Ok(msg) => tracing::debug!(?msg, "received from client"),
             Err(e) => return Err(e),
         }
+    }
+
+    // Clear routing state so forwarder stops trying to reach this session
+    *active_tcp.lock().unwrap() = None;
+    if active_udp.lock().unwrap().map(|a| a.ip()) == Some(addr.ip()) {
+        *active_udp.lock().unwrap() = None;
     }
 
     Ok(())
@@ -185,7 +210,6 @@ mod tests {
         let server = Server::bind(0).await.unwrap();
         let tx1 = server.event_sender();
         let tx2 = server.event_sender();
-        // Both senders should be valid
         assert!(!tx1.is_closed());
         assert!(!tx2.is_closed());
     }

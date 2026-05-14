@@ -20,15 +20,11 @@ async fn main() {
         .and_then(|h| h.into_string().ok())
         .unwrap_or_else(|| "vel-client".into());
 
-    let conn = Connection::discover(screen_id, &screen_name, Duration::from_secs(10))
+    let mut conn = Connection::discover(screen_id, &screen_name, Duration::from_secs(10))
         .await
         .expect("discovery failed");
 
-    tracing::info!(server = %conn.server_name, "connected");
+    tracing::info!(server = %conn.server_name, "connected — receiving input events");
 
-    #[cfg(target_os = "macos")]
-    conn.run_inject_loop().await.expect("inject loop error");
-
-    #[cfg(not(target_os = "macos"))]
-    tracing::warn!("inject loop not implemented for this platform");
+    conn.run().await.expect("connection error");
 }

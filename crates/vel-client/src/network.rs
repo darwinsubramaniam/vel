@@ -85,22 +85,46 @@ impl Connection {
         framing::decode_udp(&buf[..n])
     }
 
-    /// Receive mouse/scroll events over UDP and inject them locally.
-    /// Runs until the UDP socket is closed or an unrecoverable error occurs.
-    #[cfg(target_os = "macos")]
-    pub async fn run_inject_loop(&self) -> VelResult<()> {
+    /// Receive keyboard and mouse events and inject them locally.
+    /// Handles TCP (keyboard, mouse buttons) and UDP (mouse move, scroll) concurrently.
+    /// Exits when the TCP connection closes.
+    pub async fn run(&mut self) -> VelResult<()> {
+        let mut udp_buf = vec![0u8; 1500];
         loop {
-            match self.recv_udp().await {
-                Ok(msg) => {
-                    if let Err(e) = vel_platform_macos::inject(&msg) {
-                        tracing::warn!("inject error: {e}");
+            tokio::select! {
+                result = framing::recv(&mut self.tls) => {
+                    match result {
+                        Ok(Message::Heartbeat) => {
+                            framing::send(&mut self.tls, &Message::Heartbeat).await?;
+                        }
+                        Ok(Message::Disconnect) | Err(VelError::Io(_)) => break,
+                        Ok(msg) => self.inject_local(&msg),
+                        Err(e) => return Err(e),
                     }
                 }
-                Err(VelError::Io(_)) => break,
-                Err(e) => return Err(e),
+                result = self.udp.recv(&mut udp_buf) => {
+                    match result {
+                        Ok(n) => {
+                            match framing::decode_udp(&udp_buf[..n]) {
+                                Ok(msg) => self.inject_local(&msg),
+                                Err(e) => tracing::warn!("UDP decode: {e}"),
+                            }
+                        }
+                        Err(e) => tracing::warn!("UDP recv: {e}"),
+                    }
+                }
             }
         }
         Ok(())
+    }
+
+    fn inject_local(&self, msg: &Message) {
+        #[cfg(target_os = "macos")]
+        if let Err(e) = vel_platform_macos::inject(msg) {
+            tracing::warn!("inject error: {e}");
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = msg;
     }
 }
 
