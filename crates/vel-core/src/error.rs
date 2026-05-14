@@ -14,6 +14,8 @@ pub enum VelError {
     UnsupportedPlatform,
     #[error("connection closed")]
     ConnectionClosed,
+    #[error("platform error: {0}")]
+    Platform(String),
 }
 
 pub type VelResult<T> = Result<T, VelError>;
