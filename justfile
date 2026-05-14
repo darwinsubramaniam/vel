@@ -62,5 +62,6 @@ dev:
 # ── Setup (run once) ──────────────────────────────────────────────────────────
 
 setup:
-    cargo install cargo-llvm-cov cargo-nextest
+    cargo install --locked cargo-llvm-cov
+    cargo install --locked cargo-nextest
     cd apps/vel-gui && pnpm install
