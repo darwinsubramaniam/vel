@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vel-core",
+    "crates/vel-server",
+    "crates/vel-client",
+    "crates/vel-platform-macos",
+    "apps/vel-gui/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+# async
+tokio              = { version = "1.52", features = ["full"] }
+tokio-rustls       = "0.26"
+
+# networking / protocol
+rustls             = "0.23"
+postcard           = { version = "1.1", features = ["alloc"] }
+mdns-sd            = "0.19"
+
+# serialization
+serde              = { version = "1.0", features = ["derive"] }
+serde_json         = "1.0"
+
+# clipboard
+arboard            = "3.6"
+
+# errors / logging
+thiserror          = "2.0"
+tracing            = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ids
+uuid               = { version = "1.23", features = ["v4"] }
+
+# platform — macOS
+core-graphics      = "0.25"
+core-foundation    = "0.10"
+objc2              = "0.6"
+
+# input helper
+rdev               = "0.5"
+
+# GUI
+tauri              = { version = "2.11" }
+tauri-build        = "2.6"
+tauri-plugin-shell = "2.3"
+
+# test
+tokio-test = "0.4"
+mockall    = "0.14"
+rstest     = "0.26"
+
+# internal
+vel-core           = { path = "crates/vel-core" }
+vel-platform-macos = { path = "crates/vel-platform-macos" }

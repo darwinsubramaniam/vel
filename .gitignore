@@ -1,0 +1,27 @@
+# Rust
+/target
+**/target/
+
+# Cargo lock — commit in binaries, not libs
+# (we commit it since this is an application workspace)
+
+# Node
+node_modules/
+apps/vel-gui/dist/
+
+# Tauri
+apps/vel-gui/src-tauri/target/
+apps/vel-gui/src-tauri/gen/
+
+# Coverage
+lcov.info
+**/lcov.info
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Editors
+.idea/
+.vscode/settings.json
+*.swp

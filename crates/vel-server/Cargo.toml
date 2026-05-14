@@ -1,0 +1,28 @@
+[package]
+name = "vel-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "vel-server"
+path = "src/main.rs"
+
+[dependencies]
+vel-core           = { workspace = true }
+tokio              = { workspace = true }
+tokio-rustls       = { workspace = true }
+rustls             = { workspace = true }
+mdns-sd            = { workspace = true }
+arboard            = { workspace = true }
+serde              = { workspace = true }
+thiserror          = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+vel-platform-macos = { workspace = true }
+
+[dev-dependencies]
+tokio-test = { workspace = true }
+mockall    = { workspace = true }
+rstest     = { workspace = true }
