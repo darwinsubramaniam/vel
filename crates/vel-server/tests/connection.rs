@@ -18,7 +18,6 @@ async fn hello_handshake_completes() {
 
     tokio::spawn(server.run());
 
-    // Brief pause so the accept loop is ready
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -29,19 +28,17 @@ async fn hello_handshake_completes() {
     let server_name = ServerName::try_from("vel.local").unwrap();
     let mut tls = connector.connect(server_name, tcp).await.expect("tls connect");
 
-    // Client sends Hello
     framing::send(&mut tls, &Message::Hello {
         screen_id: client_id,
         name: "test-client".into(),
+        udp_port: 0,
     })
     .await
     .expect("send hello");
 
-    // Server responds with its own Hello
     let reply = framing::recv(&mut tls).await.expect("recv hello");
     assert!(matches!(reply, Message::Hello { .. }), "expected Hello reply, got {reply:?}");
 
-    // Heartbeat round-trip
     framing::send(&mut tls, &Message::Heartbeat).await.expect("send heartbeat");
     let pong = framing::recv(&mut tls).await.expect("recv heartbeat");
     assert_eq!(pong, Message::Heartbeat);
@@ -56,7 +53,6 @@ async fn multiple_clients_connect_independently() {
 
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
 
-    // Connect two clients concurrently
     let connect = |name: &'static str| {
         let addr = addr;
         async move {
@@ -67,6 +63,7 @@ async fn multiple_clients_connect_independently() {
             framing::send(&mut tls, &Message::Hello {
                 screen_id: ScreenId::new_v4(),
                 name: name.into(),
+                udp_port: 0,
             }).await.unwrap();
             let reply = framing::recv(&mut tls).await.unwrap();
             assert!(matches!(reply, Message::Hello { .. }));

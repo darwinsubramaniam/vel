@@ -17,7 +17,6 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Discover the server via mDNS and connect.
     pub async fn discover(
         screen_id: ScreenId,
         screen_name: &str,
@@ -27,7 +26,6 @@ impl Connection {
         Self::connect_to(addr, screen_id, screen_name).await
     }
 
-    /// Connect directly to a known server address (testing / manual config).
     pub async fn connect_to(
         addr: SocketAddr,
         screen_id: ScreenId,
@@ -43,16 +41,18 @@ impl Connection {
             .await
             .map_err(|e| VelError::Platform(format!("TLS connect failed: {e}")))?;
 
-        // Send our Hello
+        let udp = UdpSocket::bind("0.0.0.0:0").await?;
+        let udp_port = udp.local_addr()?.port();
+
         framing::send(&mut tls, &Message::Hello {
             screen_id,
             name: screen_name.to_string(),
+            udp_port,
         })
         .await?;
 
-        // Receive server's Hello
         let (server_id, server_name) = match framing::recv(&mut tls).await? {
-            Message::Hello { screen_id, name } => (screen_id, name),
+            Message::Hello { screen_id, name, .. } => (screen_id, name),
             other => {
                 return Err(VelError::Platform(format!("expected Hello, got {other:?}")));
             }
@@ -60,7 +60,6 @@ impl Connection {
 
         tracing::info!(%addr, %server_id, %server_name, "connected to vel server");
 
-        let udp = UdpSocket::bind("0.0.0.0:0").await?;
         udp.connect(SocketAddr::new(addr.ip(), addr.port())).await?;
 
         Ok(Self { tls, udp, server_id, server_name })
@@ -85,6 +84,24 @@ impl Connection {
         let n = self.udp.recv(&mut buf).await?;
         framing::decode_udp(&buf[..n])
     }
+
+    /// Receive mouse/scroll events over UDP and inject them locally.
+    /// Runs until the UDP socket is closed or an unrecoverable error occurs.
+    #[cfg(target_os = "macos")]
+    pub async fn run_inject_loop(&self) -> VelResult<()> {
+        loop {
+            match self.recv_udp().await {
+                Ok(msg) => {
+                    if let Err(e) = vel_platform_macos::inject(&msg) {
+                        tracing::warn!("inject error: {e}");
+                    }
+                }
+                Err(VelError::Io(_)) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn discover_mdns(timeout: Duration) -> VelResult<SocketAddr> {
@@ -104,7 +121,6 @@ async fn discover_mdns(timeout: Duration) -> VelResult<SocketAddr> {
         }
 
         if let Ok(ServiceEvent::ServiceResolved(info)) = receiver.try_recv() {
-            // Prefer IPv4 for Phase 1
             let ip: IpAddr = info
                 .get_addresses_v4()
                 .iter()
@@ -128,8 +144,6 @@ mod tests {
 
     #[test]
     fn connection_type_exists() {
-        // Structural smoke test — Connection compiles with expected fields.
-        // Full handshake integration test lives in vel-server/tests/connection.rs.
         fn _assert_fields(c: Connection) {
             let _: ScreenId = c.server_id;
             let _: String = c.server_name;

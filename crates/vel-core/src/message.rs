@@ -5,7 +5,7 @@ pub type ScreenId = Uuid;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Message {
-    Hello { screen_id: ScreenId, name: String },
+    Hello { screen_id: ScreenId, name: String, udp_port: u16 },
     MouseMove { x: f32, y: f32 },
     MouseButton { button: MouseButton, pressed: bool },
     Scroll { delta_x: f32, delta_y: f32 },

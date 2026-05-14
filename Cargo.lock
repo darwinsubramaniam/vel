@@ -4593,6 +4593,7 @@ name = "vel-client"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "hostname",
  "mdns-sd",
  "mockall",
  "rstest",
