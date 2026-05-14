@@ -3,3 +3,4 @@
 // Network: TCP for keyboard/clipboard/control, UDP for mouse movement.
 
 pub mod network;
+pub mod tls;

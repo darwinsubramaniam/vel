@@ -1,2 +1,138 @@
-// TCP connection to server and UDP socket for mouse events.
-// Stubs — implemented in Step 4.
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio_rustls::TlsConnector;
+use rustls::pki_types::ServerName;
+use vel_core::{Message, ScreenId, VelError, VelResult, framing, MDNS_SERVICE_TYPE};
+
+use crate::tls::make_client_tls;
+
+pub struct Connection {
+    tls: tokio_rustls::client::TlsStream<TcpStream>,
+    pub udp: UdpSocket,
+    pub server_id: ScreenId,
+    pub server_name: String,
+}
+
+impl Connection {
+    /// Discover the server via mDNS and connect.
+    pub async fn discover(
+        screen_id: ScreenId,
+        screen_name: &str,
+        timeout: Duration,
+    ) -> VelResult<Self> {
+        let addr = discover_mdns(timeout).await?;
+        Self::connect_to(addr, screen_id, screen_name).await
+    }
+
+    /// Connect directly to a known server address (testing / manual config).
+    pub async fn connect_to(
+        addr: SocketAddr,
+        screen_id: ScreenId,
+        screen_name: &str,
+    ) -> VelResult<Self> {
+        let tcp = TcpStream::connect(addr).await?;
+        let connector = TlsConnector::from(make_client_tls());
+        let server_name = ServerName::try_from("vel.local")
+            .map_err(|e| VelError::Platform(format!("invalid server name: {e}")))?;
+
+        let mut tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| VelError::Platform(format!("TLS connect failed: {e}")))?;
+
+        // Send our Hello
+        framing::send(&mut tls, &Message::Hello {
+            screen_id,
+            name: screen_name.to_string(),
+        })
+        .await?;
+
+        // Receive server's Hello
+        let (server_id, server_name) = match framing::recv(&mut tls).await? {
+            Message::Hello { screen_id, name } => (screen_id, name),
+            other => {
+                return Err(VelError::Platform(format!("expected Hello, got {other:?}")));
+            }
+        };
+
+        tracing::info!(%addr, %server_id, %server_name, "connected to vel server");
+
+        let udp = UdpSocket::bind("0.0.0.0:0").await?;
+        udp.connect(SocketAddr::new(addr.ip(), addr.port())).await?;
+
+        Ok(Self { tls, udp, server_id, server_name })
+    }
+
+    pub async fn send_tcp(&mut self, msg: &Message) -> VelResult<()> {
+        framing::send(&mut self.tls, msg).await
+    }
+
+    pub async fn recv_tcp(&mut self) -> VelResult<Message> {
+        framing::recv(&mut self.tls).await
+    }
+
+    pub async fn send_udp(&self, msg: &Message) -> VelResult<()> {
+        let bytes = framing::encode_udp(msg)?;
+        self.udp.send(&bytes).await?;
+        Ok(())
+    }
+
+    pub async fn recv_udp(&self) -> VelResult<Message> {
+        let mut buf = vec![0u8; 1500];
+        let n = self.udp.recv(&mut buf).await?;
+        framing::decode_udp(&buf[..n])
+    }
+}
+
+async fn discover_mdns(timeout: Duration) -> VelResult<SocketAddr> {
+    let mdns = ServiceDaemon::new()
+        .map_err(|e| VelError::Platform(format!("mDNS daemon error: {e}")))?;
+    let receiver = mdns
+        .browse(MDNS_SERVICE_TYPE)
+        .map_err(|e| VelError::Platform(format!("mDNS browse error: {e}")))?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(VelError::Platform(
+                "mDNS discovery timed out — no vel server found on LAN".into(),
+            ));
+        }
+
+        if let Ok(ServiceEvent::ServiceResolved(info)) = receiver.try_recv() {
+            // Prefer IPv4 for Phase 1
+            let ip: IpAddr = info
+                .get_addresses_v4()
+                .iter()
+                .next()
+                .copied()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+            let addr = SocketAddr::new(ip, info.get_port());
+            tracing::info!(%addr, "discovered vel server via mDNS");
+            return Ok(addr);
+        }
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_type_exists() {
+        // Structural smoke test — Connection compiles with expected fields.
+        // Full handshake integration test lives in vel-server/tests/connection.rs.
+        fn _assert_fields(c: Connection) {
+            let _: ScreenId = c.server_id;
+            let _: String = c.server_name;
+        }
+    }
+}

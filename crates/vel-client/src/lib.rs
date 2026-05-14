@@ -2,3 +2,4 @@
 // Phase 1 (macOS): injection via vel-platform-macos (CGEventPost).
 
 pub mod network;
+pub mod tls;
