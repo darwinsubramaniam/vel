@@ -12,6 +12,7 @@ pub enum Message {
     KeyEvent { code: u32, pressed: bool, modifiers: Modifiers },
     ClipboardSync { mime_type: String, data: Vec<u8> },
     FocusSwitch { to: ScreenId },
+    ReleaseFocus,
     Heartbeat,
     Disconnect,
 }

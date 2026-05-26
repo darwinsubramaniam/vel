@@ -136,11 +136,12 @@ impl Connection {
     }
 
     fn inject_local(&self, msg: &Message) {
-        #[cfg(target_os = "macos")]
+        // CGEvent APIs require a running macOS app context — skip in tests to avoid SIGSEGV.
+        #[cfg(all(target_os = "macos", not(test)))]
         if let Err(e) = vel_platform_macos::inject(msg) {
             tracing::warn!("inject error: {e}");
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(not(target_os = "macos"), test))]
         let _ = msg;
     }
 }

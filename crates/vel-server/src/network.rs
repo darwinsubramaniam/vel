@@ -1,21 +1,25 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use vel_core::{Message, ScreenId, VelError, VelResult, framing, MDNS_SERVICE_TYPE};
 
-use crate::forward::Forwarder;
+use crate::forward::{Forwarder, RoutingTable};
 use crate::tls::make_server_tls;
 
-#[allow(dead_code)]
-struct Session {
-    id: ScreenId,
-    name: String,
-    addr: SocketAddr,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisteredPeer {
+    pub id: String,
+    pub name: String,
 }
+
+pub type PeerRegistry = Arc<Mutex<Vec<RegisteredPeer>>>;
 
 pub struct Server {
     listener: TcpListener,
@@ -25,27 +29,54 @@ pub struct Server {
     port: u16,
     event_tx: mpsc::Sender<Message>,
     event_rx: mpsc::Receiver<Message>,
+    peers: PeerRegistry,
+    routing: RoutingTable,
+    active_screen: Arc<Mutex<Option<ScreenId>>>,
+    forwarding_flag: Arc<AtomicBool>,
 }
 
 impl Server {
     pub async fn bind(port: u16) -> VelResult<Self> {
+        let forwarding_flag = Arc::new(AtomicBool::new(false));
+        Self::bind_with_topology(port, forwarding_flag).await
+    }
+
+    pub async fn bind_with_topology(
+        port: u16,
+        forwarding_flag: Arc<AtomicBool>,
+    ) -> VelResult<Self> {
         let listener = TcpListener::bind(("0.0.0.0", port)).await?;
         let port = listener.local_addr()?.port();
 
         let udp = Arc::new(UdpSocket::bind(("0.0.0.0", port)).await?);
 
-        let hostname = hostname();
-        let (tls_config, _cert_der) = make_server_tls(vec![hostname.clone(), "vel.local".into()])?;
+        let host = hostname();
+        let (tls_config, _cert_der) = make_server_tls(vec![host.clone(), "vel.local".into()])?;
         let acceptor = TlsAcceptor::from(tls_config);
 
         let mdns = ServiceDaemon::new()
             .map_err(|e| VelError::Platform(format!("mDNS daemon error: {e}")))?;
-        advertise_mdns(&mdns, &hostname, port)?;
+        advertise_mdns(&mdns, &host, port)?;
 
         let (event_tx, event_rx) = mpsc::channel(256);
+        let peers = Arc::new(Mutex::new(Vec::new()));
+        let routing = Arc::new(Mutex::new(HashMap::new()));
+        let active_screen = Arc::new(Mutex::new(None));
 
         tracing::info!(port, "vel server bound");
-        Ok(Self { listener, udp, acceptor, _mdns: mdns, port, event_tx, event_rx })
+        Ok(Self {
+            listener,
+            udp,
+            acceptor,
+            _mdns: mdns,
+            port,
+            event_tx,
+            event_rx,
+            peers,
+            routing,
+            active_screen,
+            forwarding_flag,
+        })
     }
 
     pub fn local_port(&self) -> u16 {
@@ -56,13 +87,35 @@ impl Server {
         self.event_tx.clone()
     }
 
+    pub fn peer_registry(&self) -> PeerRegistry {
+        Arc::clone(&self.peers)
+    }
+
+    pub fn routing_table(&self) -> RoutingTable {
+        Arc::clone(&self.routing)
+    }
+
     pub async fn run(self) -> VelResult<()> {
-        let Server { listener, udp, acceptor, _mdns, port: _, event_tx: _, event_rx, .. } = self;
+        let Server {
+            listener,
+            udp,
+            acceptor,
+            _mdns,
+            port: _,
+            event_tx: _,
+            event_rx,
+            peers,
+            routing,
+            active_screen,
+            forwarding_flag,
+        } = self;
 
-        let active_udp: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
-        let active_tcp: Arc<Mutex<Option<mpsc::Sender<Message>>>> = Arc::new(Mutex::new(None));
-
-        let fwd = Forwarder::new(Arc::clone(&udp), Arc::clone(&active_udp), Arc::clone(&active_tcp));
+        let fwd = Forwarder::new(
+            Arc::clone(&udp),
+            Arc::clone(&routing),
+            Arc::clone(&active_screen),
+            Arc::clone(&forwarding_flag),
+        );
         tokio::spawn(async move {
             if let Err(e) = fwd.run(event_rx).await {
                 tracing::warn!("forwarder stopped: {e}");
@@ -74,11 +127,15 @@ impl Server {
             tracing::info!(%addr, "incoming TCP connection");
 
             let acceptor = acceptor.clone();
-            let a_udp = Arc::clone(&active_udp);
-            let a_tcp = Arc::clone(&active_tcp);
+            let routing = Arc::clone(&routing);
+            let active_screen = Arc::clone(&active_screen);
+            let forwarding_flag = Arc::clone(&forwarding_flag);
+            let peers = Arc::clone(&peers);
 
             tokio::spawn(async move {
-                if let Err(e) = handle_session(stream, addr, acceptor, a_udp, a_tcp).await {
+                if let Err(e) =
+                    handle_session(stream, addr, acceptor, routing, active_screen, forwarding_flag, peers).await
+                {
                     tracing::warn!(%addr, "session error: {e}");
                 }
             });
@@ -90,10 +147,14 @@ async fn handle_session(
     stream: tokio::net::TcpStream,
     addr: SocketAddr,
     acceptor: TlsAcceptor,
-    active_udp: Arc<Mutex<Option<SocketAddr>>>,
-    active_tcp: Arc<Mutex<Option<mpsc::Sender<Message>>>>,
+    routing: RoutingTable,
+    active_screen: Arc<Mutex<Option<ScreenId>>>,
+    forwarding_flag: Arc<AtomicBool>,
+    peers: PeerRegistry,
 ) -> VelResult<()> {
-    let mut tls = acceptor.accept(stream).await
+    let mut tls = acceptor
+        .accept(stream)
+        .await
         .map_err(|e| VelError::Platform(format!("TLS handshake failed: {e}")))?;
 
     let hello = framing::recv(&mut tls).await?;
@@ -105,36 +166,26 @@ async fn handle_session(
     tracing::info!(%addr, %id, %name, "client connected");
 
     framing::send(&mut tls, &Message::Hello {
-        screen_id: vel_core::ScreenId::new_v4(),
+        screen_id: ScreenId::new_v4(),
         name: hostname(),
         udp_port: 0,
     })
     .await?;
 
-    // Per-session write channel — keyboard/button events arrive here from the forwarder
     let (write_tx, mut write_rx) = mpsc::channel::<Message>(64);
 
-    if udp_port > 0 {
-        let mut peer = active_udp.lock().unwrap();
-        if peer.is_none() {
-            *peer = Some(SocketAddr::new(addr.ip(), udp_port));
-            tracing::info!("registered UDP peer: {}:{}", addr.ip(), udp_port);
-        }
-    }
-    {
-        let mut tcp = active_tcp.lock().unwrap();
-        if tcp.is_none() {
-            *tcp = Some(write_tx.clone());
-            tracing::info!(%addr, "registered TCP active session");
-        }
-    }
+    let udp_addr = if udp_port > 0 {
+        SocketAddr::new(addr.ip(), udp_port)
+    } else {
+        addr
+    };
 
-    let _session = Session { id, name, addr };
+    routing.lock().unwrap().insert(id, (udp_addr, write_tx.clone()));
+    peers.lock().unwrap().push(RegisteredPeer { id: id.to_string(), name: name.clone() });
+    tracing::info!(%id, %name, %udp_addr, "peer registered");
 
-    // Split TLS so reader and writer operate independently
     let (mut rd, mut wr) = tokio::io::split(tls);
 
-    // Writer task: drains the write channel and sends to client
     tokio::spawn(async move {
         while let Some(msg) = write_rx.recv().await {
             if framing::send(&mut wr, &msg).await.is_err() {
@@ -143,7 +194,6 @@ async fn handle_session(
         }
     });
 
-    // Reader loop: heartbeat replies are queued through write_tx
     loop {
         match framing::recv(&mut rd).await {
             Ok(Message::Heartbeat) => {
@@ -166,10 +216,15 @@ async fn handle_session(
         }
     }
 
-    // Clear routing state so forwarder stops trying to reach this session
-    *active_tcp.lock().unwrap() = None;
-    if active_udp.lock().unwrap().map(|a| a.ip()) == Some(addr.ip()) {
-        *active_udp.lock().unwrap() = None;
+    routing.lock().unwrap().remove(&id);
+    peers.lock().unwrap().retain(|p| p.id != id.to_string());
+
+    // If this was the active screen, release focus.
+    let mut active = active_screen.lock().unwrap();
+    if *active == Some(id) {
+        *active = None;
+        forwarding_flag.store(false, Ordering::Relaxed);
+        tracing::info!(%id, "active peer disconnected — releasing focus");
     }
 
     Ok(())
@@ -218,5 +273,25 @@ mod tests {
         let tx2 = server.event_sender();
         assert!(!tx1.is_closed());
         assert!(!tx2.is_closed());
+    }
+
+    #[tokio::test]
+    async fn peer_registry_starts_empty() {
+        let server = Server::bind(0).await.unwrap();
+        assert!(server.peer_registry().lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn routing_table_starts_empty() {
+        let server = Server::bind(0).await.unwrap();
+        assert!(server.routing_table().lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn bind_with_topology_uses_forwarding_flag() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let server = Server::bind_with_topology(0, Arc::clone(&flag)).await.unwrap();
+        assert!(server.local_port() > 0);
+        assert!(server.routing_table().lock().unwrap().is_empty());
     }
 }

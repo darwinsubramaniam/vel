@@ -6,3 +6,5 @@ pub mod clipboard;
 pub mod forward;
 pub mod network;
 pub mod tls;
+
+pub use network::{PeerRegistry, RegisteredPeer};

@@ -108,6 +108,15 @@ unsafe extern "C" {
 
     pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
 
+    // Display queries
+    pub fn CGMainDisplayID() -> u32;
+    pub fn CGDisplayPixelsWide(display: u32) -> usize;
+    pub fn CGDisplayPixelsHigh(display: u32) -> usize;
+
+    // Cursor warping
+    pub fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint);
+    pub fn CGAssociateMouseAndMouseCursorPosition(connected: bool);
+
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: i32) -> i64;
 
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
@@ -161,4 +170,7 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub fn AXIsProcessTrusted() -> bool;
+    /// Pass a CFDictionary with {kAXTrustedCheckOptionPrompt: kCFBooleanTrue} to show
+    /// the system dialog that adds the app to the Accessibility list.
+    pub fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
 }

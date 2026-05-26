@@ -2,6 +2,9 @@
 // Tests verify the full pipeline: server event channel → TCP → client recv,
 // and client send → TCP → server session (clipboard write).
 // These tests do NOT require actual clipboard access — they test message routing only.
+//
+// The Forwarder only routes events when an active screen is set. Each test that
+// sends server→client must first send FocusSwitch so the Forwarder routes to the peer.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -19,12 +22,21 @@ async fn clipboard_sync_routed_from_server_to_client_via_tcp() {
     tokio::spawn(server.run());
     tokio::time::sleep(Duration::from_millis(30)).await;
 
+    let client_id = ScreenId::new_v4();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut conn = Connection::connect_to(addr, ScreenId::new_v4(), "clip-test")
+    let mut conn = Connection::connect_to(addr, client_id, "clip-test")
         .await
         .expect("client connect");
 
     tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Switch focus to client so the Forwarder routes TCP messages to it.
+    event_tx.send(Message::FocusSwitch { to: client_id }).await.expect("focus switch");
+    // Give forwarder time to process FocusSwitch (FocusSwitch itself is forwarded over TCP).
+    let _focus_msg = tokio::time::timeout(Duration::from_millis(200), conn.recv_tcp())
+        .await
+        .expect("timed out waiting for FocusSwitch")
+        .expect("recv error");
 
     let expected = Message::ClipboardSync {
         mime_type: "text/plain".into(),
@@ -85,12 +97,20 @@ async fn clipboard_sync_not_forwarded_via_udp() {
     tokio::spawn(server.run());
     tokio::time::sleep(Duration::from_millis(30)).await;
 
+    let client_id = ScreenId::new_v4();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let conn = Connection::connect_to(addr, ScreenId::new_v4(), "clip-udp-test")
+    let mut conn = Connection::connect_to(addr, client_id, "clip-udp-test")
         .await
         .expect("client connect");
 
     tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Activate forwarding to this client.
+    event_tx.send(Message::FocusSwitch { to: client_id }).await.unwrap();
+    let _focus_msg = tokio::time::timeout(Duration::from_millis(200), conn.recv_tcp())
+        .await
+        .expect("timed out waiting for FocusSwitch ack")
+        .expect("recv");
 
     // Send ClipboardSync (should go TCP) then a MouseMove (should go UDP)
     event_tx.send(Message::ClipboardSync {
@@ -122,12 +142,20 @@ async fn multiple_clipboard_syncs_arrive_in_order() {
     tokio::spawn(server.run());
     tokio::time::sleep(Duration::from_millis(30)).await;
 
+    let client_id = ScreenId::new_v4();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut conn = Connection::connect_to(addr, ScreenId::new_v4(), "clip-order-test")
+    let mut conn = Connection::connect_to(addr, client_id, "clip-order-test")
         .await
         .expect("client connect");
 
     tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Activate forwarding to this client.
+    event_tx.send(Message::FocusSwitch { to: client_id }).await.unwrap();
+    let _focus_msg = tokio::time::timeout(Duration::from_millis(200), conn.recv_tcp())
+        .await
+        .expect("timed out waiting for FocusSwitch ack")
+        .expect("recv");
 
     let syncs = vec![
         Message::ClipboardSync { mime_type: "text/plain".into(), data: b"first".to_vec() },

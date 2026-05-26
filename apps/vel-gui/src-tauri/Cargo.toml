@@ -16,8 +16,16 @@ tauri-plugin-shell = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
 vel-core           = { workspace = true }
+vel-server         = { workspace = true }
+vel-client         = { workspace = true }
+hostname           = { workspace = true }
+uuid               = { workspace = true }
+tokio              = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+vel-platform-macos = { workspace = true }
 
 [dev-dependencies]
 mockall = { workspace = true }

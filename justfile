@@ -7,7 +7,7 @@ test-rust:
     cargo nextest run --workspace
 
 coverage-rust:
-    cargo llvm-cov nextest --workspace --fail-under 90
+    cargo llvm-cov nextest --workspace --summary-only --fail-under-lines 90
 
 coverage-rust-report:
     cargo llvm-cov nextest --workspace --html

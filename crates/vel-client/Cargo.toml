@@ -27,3 +27,4 @@ vel-platform-macos = { workspace = true }
 tokio-test = { workspace = true }
 mockall    = { workspace = true }
 rstest     = { workspace = true }
+vel-server = { workspace = true }
